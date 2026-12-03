@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 use trillium::{Conn, Handler, KnownHeaderName, Listener, Transport, Upgrade};
-use trillium_http::h2::{H2Connection, H2Transport};
+use trillium_http::h2::H2Connection;
 
 /// HTTP/2 client connection preface (RFC 9113 §3.4). The first 24 bytes every HTTP/2 client
 /// sends before any frames; the prior-knowledge dispatch path peeks the (cleartext or
@@ -70,6 +70,7 @@ impl<S: Server, A: Acceptor<S::Transport>> RunningConfig<S, A> {
                         // A reference, so the `async move` below takes it rather than the handler
                         // the upgrade still needs.
                         let borrowed_handler = &handler;
+                        let conn = conn.map_transport(|t| Box::new(t) as Box<dyn Transport>);
                         let result = H2Connection::process_inbound(conn, |mut conn| async move {
                             let handler = borrowed_handler;
                             conn.set_peer_ip(peer_ip);
@@ -87,7 +88,7 @@ impl<S: Server, A: Acceptor<S::Transport>> RunningConfig<S, A> {
                             }
                             let conn = handler.run(conn).await;
                             let conn = handler.before_send(conn).await;
-                            conn.into_inner::<H2Transport>()
+                            conn.into_inner::<Box<dyn Transport>>()
                         })
                         .await;
 

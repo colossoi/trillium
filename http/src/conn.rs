@@ -489,6 +489,53 @@ where
         }
     }
 
+    /// Detach the request body using a second handle to this connection's transport.
+    /// The caller must supply a handle to the same byte stream, serialize transport
+    /// polls, and read or drop the body before the response finishes sending.
+    /// Buffered bytes and framing state are restored before connection reuse.
+    pub fn take_request_body(
+        &mut self,
+        transport: Transport,
+    ) -> crate::OwnedRequestBody<Transport> {
+        assert!(
+            !self
+                .inner
+                .state
+                .contains::<crate::received_body::ReturnBody<Transport>>(),
+            "request body already detached"
+        );
+        let needs_continue = self.needs_100_continue();
+        let body = ReceivedBody::new_with_config(
+            self.request_content_length(),
+            std::mem::take(&mut self.inner.buffer),
+            transport,
+            std::mem::replace(&mut self.inner.request_body_state, ReceivedBodyState::End),
+            None,
+            encoding(&self.inner.request_headers),
+            &self.inner.context.config,
+        )
+        .with_trailers(std::mem::take(&mut self.inner.request_trailers))
+        .with_protocol_session(self.inner.protocol_session.clone());
+        let body = if needs_continue {
+            body.with_send_100_continue()
+        } else {
+            body
+        };
+        let (body, returned) = crate::OwnedRequestBody::new(body);
+        self.inner.state.insert(returned);
+        body
+    }
+
+    pub(crate) async fn restore_request_body(&mut self) {
+        if let Some(returned) = self
+            .inner
+            .state
+            .take::<crate::received_body::ReturnBody<Transport>>()
+        {
+            returned.restore(self).await;
+        }
+    }
+
     /// returns a clone of the [`swansong::Swansong`] for this Conn. use
     /// this to gracefully stop long-running futures and streams
     /// inside of handler functions

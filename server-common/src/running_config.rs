@@ -95,7 +95,7 @@ impl<S: Server, A: Acceptor<<S as Server>::Transport>> RunningConfig<S, A> {
         let is_secure = self.acceptor.is_secure();
 
         let mut transport = match self.acceptor.accept(stream).await {
-            Ok(stream) => stream,
+            Ok(stream) => Box::new(stream) as Box<dyn Transport>,
             Err(e) => {
                 // The peer is named because a connection that fails to accept
                 // dies before any `Conn` exists, so no handler can ever observe

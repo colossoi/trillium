@@ -214,10 +214,10 @@ pub use priority::Priority;
 pub use protocol_session::ProtocolSession;
 #[cfg(not(feature = "unstable"))]
 pub(crate) use protocol_session::ProtocolSession;
-pub use received_body::ReceivedBody;
 #[cfg(feature = "unstable")]
 #[doc(hidden)]
 pub use received_body::{H3BodyFrameType, ReceivedBodyState};
+pub use received_body::{OwnedRequestBody, ReceivedBody};
 pub use status::Status;
 pub use swansong::Swansong;
 #[doc(hidden)]

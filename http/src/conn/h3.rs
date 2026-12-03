@@ -136,6 +136,7 @@ where
 
         bufwriter.flush().await?;
         self.inner.after_send.call(true.into());
+        self.restore_request_body().await;
         Ok(self)
     }
 

@@ -141,6 +141,7 @@ where
         self.inner.response_headers =
             Arc::try_unwrap(headers).unwrap_or_else(|shared| Headers::clone(&shared));
         self.inner.after_send.call(result.is_ok().into());
+        self.restore_request_body().await;
         result.map(|()| self)
     }
 

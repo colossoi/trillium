@@ -170,9 +170,18 @@ where
                 BodyFraming::Raw
             };
 
-            let trailers = body
+            let trailers = match body
                 .write_into(&mut bufwriter, framing, &self.inner.context.config)
-                .await?;
+                .await
+            {
+                Ok(trailers) => trailers,
+                Err(error) => {
+                    drop(bufwriter);
+                    // Explicit shutdown lets transports signal an incomplete response before drop.
+                    let _ = self.transport.close().await;
+                    return Err(error.into());
+                }
+            };
 
             // The trailer-section and its terminator only exist in chunked framing. When an
             // upgrade follows, the upgrade owns the terminator and the body's trailers (if
@@ -323,8 +332,12 @@ where
         // Drain unless the body was already read to its end (draining allocates a buffer even
         // when there is nothing left), or we set up 100-continue and the client never started
         // sending: in that case no body bytes are coming and draining would block.
-        if self.inner.request_body_state != ReceivedBodyState::End && !self.needs_100_continue() {
-            self.build_request_body().drain().await?;
+        if self.inner.request_body_state != ReceivedBodyState::End
+            && !self.needs_100_continue()
+            && let Err(error) = self.build_request_body().drain().await
+        {
+            let _ = self.transport.close().await;
+            return Err(error.into());
         }
 
         let previous_request_headers = self.inner.recycle_h1();
@@ -387,7 +400,8 @@ where
         }
     }
 
-    async fn finish(self) -> Result<H1Status<Transport>> {
+    async fn finish(mut self) -> Result<H1Status<Transport>> {
+        self.restore_request_body().await;
         // Upgrade takes precedence over `Connection: close`: the upgrade owns the rest of the
         // response (its body bytes are written post-handoff), so handing the conn off is the only
         // way to finish sending it. The connection still closes when the upgrade completes.
@@ -400,7 +414,7 @@ where
         }
     }
 
-    fn request_content_length(&self) -> Option<u64> {
+    pub(super) fn request_content_length(&self) -> Option<u64> {
         if self
             .inner
             .request_headers

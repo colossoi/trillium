@@ -13,7 +13,10 @@ use std::{
 
 mod chunked;
 mod h3_data;
+mod owned;
 mod raw;
+pub use owned::OwnedRequestBody;
+pub(crate) use owned::ReturnBody;
 
 pub(crate) use chunked::write_chunk;
 
@@ -143,6 +146,21 @@ impl<'conn, Transport> ReceivedBody<'conn, Transport>
 where
     Transport: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
 {
+    fn poll_continue(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+        while let Some(offset) = self.send_100_continue_offset {
+            let Some(transport) = self.transport.as_deref_mut() else {
+                return Ready(Err(ErrorKind::NotConnected.into()));
+            };
+            let n = ready!(Pin::new(transport).poll_write(cx, &CONTINUE[offset..]))?;
+            if n == 0 {
+                return Ready(Err(ErrorKind::WriteZero.into()));
+            }
+            self.send_100_continue_offset = (offset + n < CONTINUE.len()).then_some(offset + n);
+        }
+        Ready(Ok(()))
+    }
+
     #[allow(missing_docs)]
     #[doc(hidden)]
     pub fn new(
@@ -467,27 +485,7 @@ where
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
-        while let Some(offset) = self.send_100_continue_offset {
-            let n = {
-                let Some(transport) = self.transport.as_deref_mut() else {
-                    return Ready(Err(ErrorKind::NotConnected.into()));
-                };
-                if offset == 0 {
-                    log::trace!("sending 100-continue");
-                }
-                ready!(Pin::new(transport).poll_write(cx, &CONTINUE[offset..]))?
-            };
-            if n == 0 {
-                return Ready(Err(ErrorKind::WriteZero.into()));
-            }
-            let new_offset = offset + n;
-            self.send_100_continue_offset = if new_offset >= CONTINUE.len() {
-                None
-            } else {
-                Some(new_offset)
-            };
-        }
+        ready!(self.poll_continue(cx))?;
 
         for _ in 0..self.copy_loops_per_yield {
             let (new_body_state, bytes) = ready!(match *self.state {
